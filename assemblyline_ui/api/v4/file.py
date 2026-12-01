@@ -7,7 +7,7 @@ import tempfile
 from assemblyline.common.codec import encode_file
 from assemblyline.common.dict_utils import unflatten
 from assemblyline.common.hexdump import dump, hexdump
-from assemblyline.common.str_utils import dotdump_utf8, safe_str
+from assemblyline.common.str_utils import dotdump_utf8, dotdump, safe_str
 from assemblyline.common.threading import APMAwareThreadPoolExecutor
 from assemblyline.datastore.collection import Index
 from assemblyline.filestore import FileStoreException
@@ -67,14 +67,69 @@ def retrieve_file_content(file_obj: dict) -> bytes:
 
     return data
 
+@file_api.route("/display/<sha256>/", methods=["GET"])
+@api_login(require_role=[ROLES.file_detail])
+def get_file_display(sha256, encoding='utf-8', **kwargs):
+    """
+    Return the file content as displayable text based on encoding (utf-8 by default).
+
+    Variables:
+    sha256       => A resource locator for the file (sha256)
+    encoding     => Text encoding (ascii or utf-8)
+
+    Arguments:
+    None
+
+    Data Block:
+    None
+
+    Result example:
+    {
+      "content": <THE DECODED FILE>,
+      "truncated": false
+    }
+    """
+
+    if encoding not in ['ascii', 'utf-8']:
+        return make_api_response({}, "Invalid encoding", 400)
+
+    user = kwargs['user']
+    index_type = Index.HOT
+    if ROLES.archive_download in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
+
+    if not file_obj:
+        return make_api_response({}, "The file was not found in the system.", 404)
+
+    if user and Classification.is_accessible(user['classification'], file_obj['classification']):
+        data = retrieve_file_content(file_obj)
+        if not data:
+            return make_api_response({}, "This file was not found in the system.", 404)
+        else:
+            # Trim data to API max size
+            data = data[:API_MAX_SIZE]
+
+        if encoding == 'ascii':
+            # Provide the same functionality as /file/ascii
+            response_content = dotdump(data, exclude=[9, 10, 13])
+        else:
+            response_content = dotdump_utf8(data)
+
+        return make_api_response({
+            "content": response_content,
+            "truncated": file_obj['size'] > API_MAX_SIZE
+        })
+    else:
+        return make_api_response({}, "You are not allowed to view this file.", 403)
+
 @file_api.route("/ascii/<sha256>/", methods=["GET"])
 @api_login(require_role=[ROLES.file_detail])
 def get_file_ascii(sha256, **kwargs):
     """
-    Return a UTF-8 rendering of the file where bytes that are not part of a
-    valid printable UTF-8 sequence (or tab/LF/CR) are replaced by DOTs. Valid
-    UTF-8 multi-byte characters (e.g. accented letters, CJK characters, emoji)
-    are preserved instead of being shown as dots.
+    Return the ascii values for a file where ascii chars are replaced by DOTs.
 
     Variables:
     sha256       => A resource locator for the file (sha256)
@@ -87,13 +142,13 @@ def get_file_ascii(sha256, **kwargs):
 
     Result example:
     {
-      "content": <THE UTF-8 RENDERED FILE>,
+      "content": <THE ASCII FILE>,
       "truncated": false
     }
     """
 
     user = kwargs['user']
-    index_type = None
+    index_type = Index.HOT
     if ROLES.archive_download in user['roles']:
         # User is allowed to access archive, so we check both hot and archive
         index_type = Index.HOT_AND_ARCHIVE
@@ -112,12 +167,11 @@ def get_file_ascii(sha256, **kwargs):
             data = data[:API_MAX_SIZE]
 
         return make_api_response({
-            "content": dotdump_utf8(data),
+            "content": dotdump(data, exclude=[9, 10, 13]),
             "truncated": file_obj['size'] > API_MAX_SIZE
         })
     else:
         return make_api_response({}, "You are not allowed to view this file.", 403)
-
 
 @file_api.route("/download/<sha256>/", methods=["GET"])
 @api_login(check_xsrf_token=False, require_role=[ROLES.file_download])

@@ -99,6 +99,26 @@ def test_ascii(datastore, login_session, from_archive):
     resp = get_api_data(session, f"{host}/api/v4/file/ascii/{rand_hash}/")
     assert resp == {"content": rand_hash, "truncated": False}
 
+# noinspection PyUnusedLocal
+@pytest.mark.parametrize("encoding", ['ascii', 'utf-8'])
+def test_file_display(datastore, filestore, login_session, encoding):
+    _, session, host = login_session
+
+    # Create a file with a series of symbols within the UTF-8 range
+    content = "áéíóú\n👾\tA\x00L"
+    if encoding == 'ascii':
+        # Characters outside the ASCII range are replaced with dots
+        filtered_content = "..........\n....\tA.L"
+    else:
+        filtered_content = "áéíóú\n👾\tA\x00L"
+
+    # Update entry in filestore
+    rand_hash = random.choice(file_list)['sha256']
+    filestore.put(rand_hash, content)
+
+    resp = get_api_data(session, f"{host}/api/v4/file/display/{rand_hash}/?encoding={encoding}")
+    assert resp == {"content": filtered_content, "truncated": False}
+
 
 # noinspection PyUnusedLocal
 def test_children(datastore, login_session):
