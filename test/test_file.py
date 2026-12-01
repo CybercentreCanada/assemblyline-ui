@@ -1,10 +1,12 @@
 import hashlib
 import random
+import tempfile
 import zipfile
 from base64 import b64decode
 from io import BytesIO
 
 import pytest
+from assemblyline.common import forge
 from assemblyline.common.dict_utils import unflatten
 from assemblyline.common.tagging import tag_list_to_dict
 from assemblyline.odm.models.file import File
@@ -177,6 +179,7 @@ def test_ascii(datastore, login_session, from_archive):
 @pytest.mark.parametrize("encoding", ['ascii', 'utf-8'])
 def test_file_display(datastore, filestore, login_session, encoding):
     _, session, host = login_session
+    identify = forge.get_identify(use_cache=False, datastore=datastore)
 
     # Create a file with a series of symbols within the UTF-8 range
     content = "áéíóú\n👾\tA\x00L"
@@ -184,14 +187,21 @@ def test_file_display(datastore, filestore, login_session, encoding):
         # Characters outside the ASCII range are replaced with dots
         filtered_content = "..........\n....\tA.L"
     else:
-        filtered_content = "áéíóú\n👾\tA\x00L"
+        filtered_content = "áéíóú\n👾\tA.L"
 
-    # Update entry in filestore
-    rand_hash = random.choice(file_list)['sha256']
-    filestore.put(rand_hash, content)
+    # Upload file to filestore
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(content.encode())
+        f.flush()
+        file_info = identify.fileinfo(f.name)
+        file_info['classification'] = "TLP:CLEAR"
 
-    resp = get_api_data(session, f"{host}/api/v4/file/display/{rand_hash}/?encoding={encoding}")
-    assert resp == {"content": filtered_content, "truncated": False}
+        sha256 = file_info['sha256']
+        datastore.file.save(sha256, file_info)
+        filestore.put(sha256, content)
+
+        resp = get_api_data(session, f"{host}/api/v4/file/display/{sha256}/?encoding={encoding}")
+        assert resp == {"content": filtered_content, "truncated": False}
 
 
 def test_children(datastore, login_session):

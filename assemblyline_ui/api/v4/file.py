@@ -69,16 +69,15 @@ def retrieve_file_content(file_obj: dict) -> bytes:
 
 @file_api.route("/display/<sha256>/", methods=["GET"])
 @api_login(require_role=[ROLES.file_detail])
-def get_file_display(sha256, encoding='utf-8', **kwargs):
+def get_file_display(sha256, **kwargs):
     """
     Return the file content as displayable text based on encoding (utf-8 by default).
 
     Variables:
-    sha256       => A resource locator for the file (sha256)
-    encoding     => Text encoding (ascii or utf-8)
+    sha256       => A resource locator for the file (sha256)    
 
     Arguments:
-    None
+    encoding     => Text encoding (ascii or utf-8)
 
     Data Block:
     None
@@ -89,7 +88,7 @@ def get_file_display(sha256, encoding='utf-8', **kwargs):
       "truncated": false
     }
     """
-
+    encoding = request.args.get('encoding', 'utf-8')
     if encoding not in ['ascii', 'utf-8']:
         return make_api_response({}, "Invalid encoding", 400)
 
