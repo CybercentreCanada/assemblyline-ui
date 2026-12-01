@@ -34,7 +34,7 @@ from assemblyline_ui.config import (
 from assemblyline_ui.config import CLASSIFICATION as Classification
 from assemblyline_ui.helper.ai.base import APIException, EmptyAIResponse
 from assemblyline_ui.helper.result import format_result
-from assemblyline_ui.helper.user import load_user_settings
+from assemblyline_ui.helper.user import get_user_settings
 
 LABEL_CATEGORIES = ['attribution', 'technique', 'info']
 MAX_CONCURRENT_VECTORS = 5
@@ -198,7 +198,7 @@ def download_file(sha256, **kwargs):
     <THE FILE BINARY ENCODED IN SPECIFIED FORMAT>
     """
     user = kwargs['user']
-    index_type = None
+    index_type = Index.HOT
     if ROLES.archive_download in user['roles']:
         # User is allowed to access archive, so we check both hot and archive
         index_type = Index.HOT_AND_ARCHIVE
@@ -209,7 +209,7 @@ def download_file(sha256, **kwargs):
         return make_api_response({}, "The file was not found in the system.", 404)
 
     if user and Classification.is_accessible(user['classification'], file_obj['classification']):
-        params = load_user_settings(user)
+        user_settings = get_user_settings(user['uname'])
 
         name = request.args.get('name', sha256) or sha256
         name = os.path.basename(name)
@@ -219,20 +219,18 @@ def download_file(sha256, **kwargs):
         submission = {}
         file_metadata = {}
         if sid is not None:
-            submission = STORAGE.submission.get(sid, as_obj=False, index_type=index_type)
-            if submission is None:
-                submission = {}
-
-            if Classification.is_accessible(user['classification'], submission['classification']):
-                file_metadata.update(unflatten(submission['metadata']))
+            s = STORAGE.submission.get(sid, as_obj=False, index_type=index_type)
+            if s and Classification.is_accessible(user['classification'], s['classification']):
+                submission = s
+                file_metadata.update(unflatten(s['metadata']))
 
         if Classification.enforce:
             submission_classification = submission.get('classification', file_obj['classification'])
             file_metadata['classification'] = Classification.max_classification(submission_classification,
                                                                                 file_obj['classification'])
 
-        encoding = request.args.get('encoding', params['download_encoding'])
-        password = request.args.get('password', params['default_zip_password'])
+        encoding = request.args.get('encoding', user_settings['download_encoding'])
+        password = request.args.get('password', user_settings['default_zip_password'])
 
         if encoding not in FILE_DOWNLOAD_ENCODINGS:
             return make_api_response(
@@ -245,8 +243,10 @@ def download_file(sha256, **kwargs):
         if encoding == "zip":
             if not ALLOW_ZIP_DOWNLOADS:
                 return make_api_response({}, "PROTECTED file download has been disabled by administrators.", 403)
-            elif not password:
+            elif not password or not password.strip():
                 return make_api_response({}, "No password given or retrieved from user's settings.", 403)
+            elif len(password) > 128 or any(ord(c) < 0x20 for c in password):
+                return make_api_response({}, "Invalid password for protected file download.", 400)
 
         download_dir = None
         target_path = None
@@ -254,7 +254,7 @@ def download_file(sha256, **kwargs):
         # Create a temporary download location
         if encoding == 'zip':
             download_dir = tempfile.mkdtemp()
-            download_path = os.path.join(download_dir, name)
+            download_path = os.path.join(download_dir, sha256)
         else:
             _, download_path = tempfile.mkstemp()
 
@@ -283,8 +283,11 @@ def download_file(sha256, **kwargs):
                 target_path = download_path
             elif encoding == 'zip':
                 name += '.zip'
-                target_path = os.path.join(download_dir, name)
-                subprocess.run(['zip', '-j', '--password', password, target_path, download_path], capture_output=True)
+                target_path = os.path.join(download_dir, sha256 + '.zip')
+                subprocess.run(
+                    ['zip', '-j', '--password', password, target_path, '--', download_path],
+                    capture_output=True, check=True,
+                )
             else:
                 target_path, name = encode_file(download_path, name, file_metadata)
 
@@ -302,7 +305,7 @@ def download_file(sha256, **kwargs):
                 if os.path.exists(download_dir):
                     os.rmdir(download_dir)
     else:
-        return make_api_response({}, "You are not allowed to download this file.", 403)
+        return make_api_response({}, "The file was not found in the system.", 404)
 
 
 @file_api.route("/filestore/<sha256>/", methods=["DELETE"])
@@ -327,7 +330,7 @@ def delete_file_from_filestore(sha256, **kwargs):
     {"success": True}
     """
     user = kwargs['user']
-    file_obj = STORAGE.file.get(sha256, as_obj=False)
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=Index.HOT)
 
     if not file_obj:
         return make_api_response({}, "The file was not found in the system.", 404)
@@ -454,7 +457,7 @@ def summarize_code_snippet(sha256, **kwargs):
         ai_summary = CACHE.get(cache_key)
 
     if not ai_summary:
-        index_type = None
+        index_type = Index.HOT
         if ROLES.archive_download in user['roles']:
             # User is allowed to access archive, so we check both hot and archive
             index_type = Index.HOT_AND_ARCHIVE
@@ -515,7 +518,7 @@ def get_file_hex(sha256, **kwargs):
     }
     """
     user = kwargs['user']
-    index_type = None
+    index_type = Index.HOT
     if ROLES.archive_download in user['roles']:
         # User is allowed to access archive, so we check both hot and archive
         index_type = Index.HOT_AND_ARCHIVE
@@ -572,7 +575,7 @@ def get_file_image_datastream(sha256, **kwargs):
     data:image/png;base64,...
     """
     user = kwargs['user']
-    index_type = None
+    index_type = Index.HOT
     if ROLES.archive_download in user['roles']:
         # User is allowed to access archive, so we check both hot and archive
         index_type = Index.HOT_AND_ARCHIVE
@@ -617,7 +620,7 @@ def get_file_strings(sha256, **kwargs):
     """
     user = kwargs['user']
     hlen = request.args.get('len', "6")
-    index_type = None
+    index_type = Index.HOT
     if ROLES.archive_download in user['roles']:
         # User is allowed to access archive, so we check both hot and archive
         index_type = Index.HOT_AND_ARCHIVE
@@ -690,15 +693,20 @@ def get_file_children(sha256, **kwargs):
     ]
     """
     user = kwargs['user']
-    file_obj = STORAGE.file.get(sha256, as_obj=False)
+    index_type = Index.HOT
+    if ROLES.archive_view in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
 
     if file_obj:
         if user and Classification.is_accessible(user['classification'], file_obj['classification']):
             output = []
             response = STORAGE.result.grouped_search("response.service_name",
-                                                     query=f"id:{sha256}* AND response.extracted:*", fl="*", rows=100,
+                                                     query=f"sha256:{sha256} AND response.extracted:*", fl="*", rows=100,
                                                      sort="created desc", access_control=user['access_control'],
-                                                     as_obj=False)
+                                                     as_obj=False, index_type=index_type)
 
             processed_srl = []
             for r in response['items']:
@@ -753,7 +761,11 @@ def get_file_information(sha256, **kwargs):
     }
     """
     user = kwargs['user']
-    file_obj = STORAGE.file.get(sha256, as_obj=False)
+    index_type = Index.HOT
+    if ROLES.archive_view in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
 
     if file_obj:
         if user and Classification.is_accessible(user['classification'], file_obj['classification']):
@@ -796,9 +808,16 @@ def get_file_results(sha256, **kwargs):
      "file_viewer_only": True }  # UI switch to disable features
     """
     user = kwargs['user']
-    index_type = None
-    if str(request.args.get('archive_only', 'false')).lower() in ['true', '']:
+    archive_only = str(request.args.get('archive_only', 'false')).lower() in ['true', '']
+
+    # Assume the user can only access the hot index by default
+    index_type = Index.HOT
+    if archive_only and ROLES.archive_view in user['roles']:
+        # User only wants to access the archive and has the appropriate access, so we check only the archive
         index_type = Index.ARCHIVE
+    elif ROLES.archive_view in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
 
     file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
 
@@ -820,10 +839,11 @@ def get_file_results(sha256, **kwargs):
         with APMAwareThreadPoolExecutor(4) as executor:
             res_ac = executor.submit(STORAGE.list_file_active_keys, sha256,
                                      user["access_control"], index_type=index_type)
-            res_parents = executor.submit(STORAGE.list_file_parents, sha256, user["access_control"])
-            res_children = executor.submit(STORAGE.list_file_childrens, sha256, user["access_control"])
+            res_parents = executor.submit(STORAGE.list_file_parents, sha256, user["access_control"], index_type=index_type)
+            res_children = executor.submit(STORAGE.list_file_childrens, sha256, user["access_control"], index_type=index_type)
             res_meta = executor.submit(STORAGE.get_file_submission_meta, sha256,
-                                       config.ui.statistics.submission, user["access_control"])
+                                       config.ui.statistics.submission, user["access_control"],
+                                       index_type=index_type)
 
         active_keys, alternates = res_ac.result()
         output['parents'] = res_parents.result()
@@ -895,7 +915,7 @@ def get_file_results(sha256, **kwargs):
                     index = next((i for i, x in enumerate(output["tags"][t['type']])
                                   if x[0] == t_item[0] and x[1] == t_item[1]), None)
 
-                    if index == None:
+                    if index is None:
                         output["tags"][t['type']].append(t_item)
                     else:
                         existing = output["tags"][t['type']][index]
@@ -935,7 +955,11 @@ def get_file_results_for_service(sha256, service, **kwargs):
      "results": {}}              # Full result list for the service
     """
     user = kwargs['user']
-    file_obj = STORAGE.file.get(sha256, as_obj=False)
+    index_type = Index.HOT
+    if ROLES.archive_view in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
 
     if not file_obj:
         return make_api_response([], "This file does not exists", 404)
@@ -943,7 +967,7 @@ def get_file_results_for_service(sha256, service, **kwargs):
     if user and Classification.is_accessible(user['classification'], file_obj['classification']):
         res = STORAGE.result.search(f"id:{sha256}.{service}*", sort="created desc", fl="*",
                                     rows=100 if "all" in request.args else 1,
-                                    access_control=user["access_control"], as_obj=False)
+                                    access_control=user["access_control"], as_obj=False, index_type=index_type)
 
         results = []
         for r in res['items']:
@@ -980,7 +1004,11 @@ def get_file_score(sha256, **kwargs):
      "score": 0}                 # Latest score for the file
     """
     user = kwargs['user']
-    file_obj = STORAGE.file.get(sha256, as_obj=False)
+    index_type = Index.HOT
+    if ROLES.archive_view in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
 
     if not file_obj:
         return make_api_response([], "This file does not exists", 404)
@@ -988,9 +1016,9 @@ def get_file_score(sha256, **kwargs):
     if user and Classification.is_accessible(user['classification'], file_obj['classification']):
         score = 0
         keys = []
-        res = STORAGE.result.grouped_search("response.service_name", f"id:{sha256}*", fl="result.score,id",
+        res = STORAGE.result.grouped_search("response.service_name", f"sha256:{sha256}", fl="result.score,id",
                                             sort="created desc", access_control=user["access_control"],
-                                            rows=100, as_obj=False)
+                                            rows=100, as_obj=False, index_type=index_type)
         for s in res['items']:
             for d in s['items']:
                 score += d['result']['score']

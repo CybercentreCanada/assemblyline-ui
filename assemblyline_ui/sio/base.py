@@ -4,6 +4,7 @@ import logging
 import threading
 
 from assemblyline.common import forge
+from assemblyline.odm.models.user import load_roles
 from assemblyline.remote.datatypes.hash import ExpiringHash
 from flask import request, session
 from flask_socketio import Namespace, disconnect
@@ -72,46 +73,58 @@ class SecureNamespace(Namespace):
         pass
 
 
-def get_request_id(request_p):
+def get_request_id(request_p) -> str | None:
     if hasattr(request_p, "sid"):
         return request_p.sid
     return None
 
 
-def get_user_info(request_p, session_p):
+def get_user_info(request_p, session_p) -> dict:
     src_ip = request_p.headers.get("X-Forwarded-For", request_p.remote_addr)
 
     if "," in src_ip:
         # Extract the first IP in case of multiple proxies from X-Forwarded-For
         src_ip = src_ip.split(",")[0].strip()
 
+    # Make sure we can identify the request and the session
     sid = get_request_id(request_p)
-    uname = None
     session_id = session_p.get("session_id", None)
-    if session_id:
-        current_session = FLASK_SESSIONS.get(session_id)
-        if current_session:
-            if config.ui.validate_session_ip and src_ip != current_session.get('ip', None):
-                raise AuthenticationFailure(f"IP {src_ip} does not match session IP {current_session.get('ip', None)}")
-
-            if config.ui.validate_session_useragent and \
-                    request_p.headers.get("User-Agent", None) != current_session.get('user_agent', None):
-                raise AuthenticationFailure(f"Un-authenticated connection attempt rejected from ip: {src_ip}")
-
-            uname = current_session['username']
-
-    user_classification = None
-    if uname:
-        user = datastore.user.get(uname, as_obj=False)
-        if user:
-            user_classification = user.get('classification', None)
-    else:
+    if not sid or not session_id:
         raise AuthenticationFailure(f"Un-authenticated connection attempt rejected from ip: {src_ip}")
+
+    current_session = FLASK_SESSIONS.get(session_id)
+    if not current_session:
+        raise AuthenticationFailure(f"Un-authenticated connection attempt rejected from ip: {src_ip}")
+
+    # Since we have a session, make sure the ip and user agent haven't shifted if we are validating this
+    if config.ui.validate_session_ip and src_ip != current_session.get('ip', None):
+        raise AuthenticationFailure(f"IP {src_ip} does not match session IP {current_session.get('ip', None)}")
+
+    if config.ui.validate_session_useragent and \
+            request_p.headers.get("User-Agent", None) != current_session.get('user_agent', None):
+        raise AuthenticationFailure(f"Un-authenticated connection attempt rejected from ip: {src_ip}")
+
+    # Load the user information
+    uname = current_session['username']
+    if not uname:
+        raise AuthenticationFailure(f"Un-authenticated connection attempt rejected from ip: {src_ip}")
+
+    user = datastore.user.get(uname, as_obj=False)
+    if not user:
+        raise RuntimeError("User deleted with live connections")
+
+    user_classification = user['classification']
+    user_roles = load_roles(user['type'], user['roles'])
+
+    limits = current_session.get('roles_limit', None)
+    if limits is not None:
+        user_roles = list(set(limits).intersection(set(user_roles)))
 
     return {
         'uname': uname,
         'display': f"{uname}({sid[:4]})",
         'classification': user_classification,
+        'roles': user_roles,
         'ip': src_ip,
         'sid': sid
     }

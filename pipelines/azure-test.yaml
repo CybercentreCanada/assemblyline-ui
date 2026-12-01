@@ -11,39 +11,6 @@ variables:
   BRANCH_NAME: $[coalesce(variables['System.PullRequest.SourceBranch'], variables['System.PullRequest.TargetBranch'], replace(variables['Build.SourceBranch'], 'refs/heads/', ''))]
 
 resources:
-  containers:
-    - container: redis
-      image: redis
-      ports:
-        - 6379:6379
-    - container: elasticsearch
-      image: docker.elastic.co/elasticsearch/elasticsearch:8.10.2
-      env:
-        xpack.security.enabled: true
-        discovery.type: single-node
-        ES_JAVA_OPTS: "-Xms256m -Xmx512m"
-        ELASTIC_PASSWORD: devpass
-      ports:
-        - 9200:9200
-    - container: minio
-      image: cccs/minio
-      env:
-        MINIO_ROOT_USER: al_storage_key
-        MINIO_ROOT_PASSWORD: Ch@ngeTh!sPa33w0rd
-      ports:
-        - 9000:9000
-    - container: openldap
-      image: docker.io/bitnamilegacy/openldap:2.6
-      env:
-        LDAP_PORT_NUMBER: 389
-        LDAP_ROOT: dc=assemblyline,dc=local
-        LDAP_ADMIN_PASSWORD: admin
-        LDAP_USERS: ldap_user
-        LDAP_PASSWORDS: ldap_password
-        LDAP_USER_OU: people
-      ports:
-        - 389:389
-
   repositories:
     - repository: assemblyline-base
       type: github
@@ -58,23 +25,17 @@ jobs:
   - job: run_test
     strategy:
       matrix:
-        Python3_10:
-          python.version: "3.10"
         Python3_11:
           python.version: "3.11"
+        Python3_12:
+          python.version: "3.12"
+        Python3_13:
+          python.version: "3.13"
+        Python3_14:
+          python.version: "3.14"
 
     timeoutInMinutes: 15
-    services:
-      elasticsearch: elasticsearch
-      redis: redis
-      minio: minio
-      openldap: openldap
-
     steps:
-      - task: UsePythonVersion@0
-        displayName: Set python version
-        inputs:
-          versionSpec: "$(python.version)"
       - checkout: self
         displayName: Checkout assemblyline-ui
       - checkout: assemblyline-base
@@ -82,43 +43,31 @@ jobs:
       - checkout: assemblyline-core
         displayName: Checkout assemblyline-core
       - script: |
-          sudo mkdir -p /etc/assemblyline/
-          sudo mkdir -p /var/cache/assemblyline/
-          sudo mkdir -p /var/lib/assemblyline/
-          sudo cp pipelines/config.yml /etc/assemblyline
-          sudo chmod a+rw /var/cache/assemblyline/
-          sudo chmod a+rw /var/lib/assemblyline/
-          sudo apt-get update
-          sudo apt-get install -y build-essential libffi-dev libfuzzy-dev python3-dev libldap2-dev libsasl2-dev wget
-          sudo env "PATH=$PATH" "PIP_USE_PEP517=true" python -m pip install -U pip setuptools wheel
-        displayName: Setup Environment
-        workingDirectory: $(Pipeline.Workspace)/s/assemblyline-ui
-      - script: |
           git checkout -b $BRANCH_NAME -t origin/$BRANCH_NAME || true
-          sudo env "PATH=$PATH" "PIP_USE_PEP517=true" python -m pip install --no-cache-dir -e .
+          git status
         displayName: Install assemblyline
         workingDirectory: $(Pipeline.Workspace)/s/assemblyline-base
       - script: |
           git checkout -b $BRANCH_NAME -t origin/$BRANCH_NAME || true
-          sudo env "PATH=$PATH" "PIP_USE_PEP517=true" python -m pip install --no-cache-dir -e .
+          git status
         displayName: Install assemblyline-core
         workingDirectory: $(Pipeline.Workspace)/s/assemblyline-core
       - script: |
-          sudo env "PATH=$PATH" "PIP_USE_PEP517=true" python -m pip install --no-cache-dir -e .[test,socketio]
-        displayName: Install assemblyline-ui
-        workingDirectory: $(Pipeline.Workspace)/s/assemblyline-ui
+          # Start all services except pytest
+          docker compose up -d --wait $(docker compose config --services | grep -v pytest)
+        displayName: Setup environment
+        workingDirectory: $(System.DefaultWorkingDirectory)/assemblyline-ui/test
+
       - script: |
-          sudo cp test/config/classification.yml /etc/assemblyline
-          python -m assemblyline_ui.app &
-          wget https://localhost:5000/healthz/live --no-check-certificate --timeout=2 --waitretry=10 --retry-connrefused
-
-          python -m assemblyline_ui.socketsrv &
-          wget https://localhost:5002/healthz/live --no-check-certificate --timeout=2 --waitretry=10 --retry-connrefused
-
-          sudo docker run -d --name frontend --network host --restart on-failure cccs/assemblyline-ui-frontend &
-          sudo docker run -d --name nginx --network host --restart on-failure -e "FRONTEND_HOST=localhost" -e "UI_HOST=localhost" -e "SOCKET_HOST=localhost" -e "TEMPLATE=minimal" -e "FQDN=localhost" cccs/nginx-ssl-frontend
-          wget https://localhost --no-check-certificate --timeout=2 --retry-on-http-error=502 --waitretry=10 --retry-connrefused
-
-          pytest -rsx -vv
-        workingDirectory: $(Pipeline.Workspace)/s/assemblyline-ui
+          # Start up pytest service from Docker Compose and run the tests
+          docker compose run --build pytest pytest --durations=10 -rsx -vv --color=yes --junitxml=/opt/alv4/assemblyline-ui/test/test-results.xml
         displayName: Test
+        workingDirectory: $(System.DefaultWorkingDirectory)/assemblyline-ui/test
+
+      - task: PublishTestResults@2
+        condition: always()
+        displayName: Publish test results
+        inputs:
+          testResultsFiles: "assemblyline-ui/test/test-results.xml"
+          searchFolder: $(System.DefaultWorkingDirectory)
+          testRunTitle: "python$(PYTHON_VERSION)"

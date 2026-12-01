@@ -370,7 +370,7 @@ def login(**_):
         logged_in_uname = None
         ip = get_request_ip()
         try:
-            logged_in_uname, roles_limit = default_authenticator(auth, request, flask_session, STORAGE)
+            logged_in_uname, roles_limit, impersonator = default_authenticator(auth, request, flask_session, STORAGE)
             xsrf_token = generate_random_secret()
             current_session = {
                 "ip": ip,
@@ -378,6 +378,7 @@ def login(**_):
                 "user_agent": request.headers.get("User-Agent", None),
                 "username": logged_in_uname,
                 "xsrf_token": xsrf_token,
+                "impersonator": impersonator
             }
             session_id = hashlib.sha512(str(current_session).encode("UTF-8")).hexdigest()
             flask_session["session_id"] = session_id
@@ -705,9 +706,10 @@ def oauth_validate(**_):
                     if oauth_provider_config.user_groups_data_field and isinstance(groups, dict):
                         groups = groups[oauth_provider_config.user_groups_data_field]
 
-                    if oauth_provider_config.user_groups_name_field and isinstance(groups, list) and isinstance(
-                        groups[0], dict):
-                        groups = [x[oauth_provider_config.user_groups_name_field] for x in groups]
+                    if oauth_provider_config.user_groups_name_field and isinstance(groups, list):
+                        # Account for if groups variable was overwritten by previous condition and is now empty
+                        if groups and isinstance(groups[0], dict):
+                            groups = [x[oauth_provider_config.user_groups_name_field] for x in groups]
 
                     user_data["groups"] = groups
 

@@ -322,6 +322,9 @@ def add_service(**_):
             dep["container"]["registry_type"] = dep.get("registry_type", config.services.preferred_registry_type)
         service["enabled"] = service["enabled"] and enable_allowed
 
+        # OpenSSH rejects a private key without a trailing newline (set_service also does this)
+        check_private_keys((service.get("update_config") or {}).get("sources") or [])
+
         # Load service info
         service = Service(service)
 
@@ -658,7 +661,10 @@ def get_service(servicename, **_):
                 if "update_interval" not in s:
                     s["update_interval"] = service["update_config"]["update_interval_seconds"]
 
-        service["auto_update"] = service.get("auto_update", config.services.default_auto_update)
+        # Ensure service auto_update is set
+        if service.get("auto_update") is None:
+            service["auto_update"] = config.services.default_auto_update
+
         # Ensure service classification is set in response
         service["classification"] = service.get("classification", Classification.UNRESTRICTED)
         return make_api_response(service)
@@ -708,7 +714,10 @@ def get_service_defaults(servicename, version, **_):
     service = STORAGE.service.get(f"{servicename}_{version}", as_obj=False)
     append_source_status(service)
     if service:
-        service["auto_update"] = service.get("auto_update", config.services.default_auto_update)
+        # Ensure service auto_update is set
+        if service.get("auto_update") is None:
+            service["auto_update"] = config.services.default_auto_update
+
         # Ensure service classification is set in response
         service["classification"] = service.get("classification", Classification.UNRESTRICTED)
         return make_api_response(service)
@@ -791,7 +800,7 @@ def remove_service(servicename, **_):
         success = True
         if not STORAGE.service_delta.delete(servicename):
             success = False
-        if not STORAGE.service.delete_by_query(f"id:{servicename}_4*"):
+        if not STORAGE.service.delete_by_query(f"id:{servicename}_{FRAMEWORK_VERSION}*"):
             success = False
         STORAGE.heuristic.delete_by_query(f"id:{servicename.upper()}.*")
         STORAGE.signature.delete_by_query(f"type:{servicename.lower()}")
