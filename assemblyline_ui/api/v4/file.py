@@ -74,7 +74,7 @@ def get_file_display(sha256, **kwargs):
     Return the file content as displayable text based on encoding (utf-8 by default).
 
     Variables:
-    sha256       => A resource locator for the file (sha256)    
+    sha256       => A resource locator for the file (sha256)
 
     Arguments:
     encoding     => Text encoding (ascii or utf-8)
@@ -122,12 +122,14 @@ def get_file_display(sha256, **kwargs):
             "truncated": file_obj['size'] > API_MAX_SIZE
         })
     else:
-        return make_api_response({}, "You are not allowed to view this file.", 403)
+        return make_api_response({}, "This file was not found in the system.", 404)
 
 @file_api.route("/ascii/<sha256>/", methods=["GET"])
 @api_login(require_role=[ROLES.file_detail])
 def get_file_ascii(sha256, **kwargs):
     """
+    DEPRECATED: Use /display with ascii encoding instead.
+    ---
     Return the ascii values for a file where ascii chars are replaced by DOTs.
 
     Variables:
@@ -170,7 +172,7 @@ def get_file_ascii(sha256, **kwargs):
             "truncated": file_obj['size'] > API_MAX_SIZE
         })
     else:
-        return make_api_response({}, "You are not allowed to view this file.", 403)
+        return make_api_response({}, "This file was not found in the system.", 404)
 
 @file_api.route("/download/<sha256>/", methods=["GET"])
 @api_login(check_xsrf_token=False, require_role=[ROLES.file_download])
