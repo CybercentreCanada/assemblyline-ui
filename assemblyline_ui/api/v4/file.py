@@ -7,7 +7,7 @@ import tempfile
 from assemblyline.common.codec import encode_file
 from assemblyline.common.dict_utils import unflatten
 from assemblyline.common.hexdump import dump, hexdump
-from assemblyline.common.str_utils import safe_str
+from assemblyline.common.str_utils import dotdump_utf8, dotdump, safe_str
 from assemblyline.common.threading import APMAwareThreadPoolExecutor
 from assemblyline.datastore.collection import Index
 from assemblyline.filestore import FileStoreException
@@ -39,8 +39,6 @@ from assemblyline_ui.helper.user import get_user_settings
 LABEL_CATEGORIES = ['attribution', 'technique', 'info']
 MAX_CONCURRENT_VECTORS = 5
 
-FILTER_ASCII = b''.join([bytes([x]) if x in range(32, 127) or x in [9, 10, 13] else b'.' for x in range(256)])
-
 SUB_API = 'file'
 file_api = make_subapi_blueprint(SUB_API, api_version=4)
 file_api._doc = "Perform operations on files"
@@ -69,11 +67,69 @@ def retrieve_file_content(file_obj: dict) -> bytes:
 
     return data
 
+@file_api.route("/display/<sha256>/", methods=["GET"])
+@api_login(require_role=[ROLES.file_detail])
+def get_file_display(sha256, **kwargs):
+    """
+    Return the file content as displayable text based on encoding (utf-8 by default).
+
+    Variables:
+    sha256       => A resource locator for the file (sha256)
+
+    Arguments:
+    encoding     => Text encoding (ascii or utf-8)
+
+    Data Block:
+    None
+
+    Result example:
+    {
+      "content": <THE DECODED FILE>,
+      "truncated": false
+    }
+    """
+    encoding = request.args.get('encoding', 'utf-8')
+    if encoding not in ['ascii', 'utf-8']:
+        return make_api_response({}, "Invalid encoding", 400)
+
+    user = kwargs['user']
+    index_type = Index.HOT
+    if ROLES.archive_download in user['roles']:
+        # User is allowed to access archive, so we check both hot and archive
+        index_type = Index.HOT_AND_ARCHIVE
+
+    file_obj = STORAGE.file.get(sha256, as_obj=False, index_type=index_type)
+
+    if not file_obj:
+        return make_api_response({}, "The file was not found in the system.", 404)
+
+    if user and Classification.is_accessible(user['classification'], file_obj['classification']):
+        data = retrieve_file_content(file_obj)
+        if not data:
+            return make_api_response({}, "This file was not found in the system.", 404)
+        else:
+            # Trim data to API max size
+            data = data[:API_MAX_SIZE]
+
+        if encoding == 'ascii':
+            # Provide the same functionality as /file/ascii
+            response_content = dotdump(data, exclude=[9, 10, 13])
+        else:
+            response_content = dotdump_utf8(data)
+
+        return make_api_response({
+            "content": response_content,
+            "truncated": file_obj['size'] > API_MAX_SIZE
+        })
+    else:
+        return make_api_response({}, "This file was not found in the system.", 404)
 
 @file_api.route("/ascii/<sha256>/", methods=["GET"])
 @api_login(require_role=[ROLES.file_detail])
 def get_file_ascii(sha256, **kwargs):
     """
+    DEPRECATED: Use /display with ascii encoding instead.
+    ---
     Return the ascii values for a file where ascii chars are replaced by DOTs.
 
     Variables:
@@ -112,12 +168,11 @@ def get_file_ascii(sha256, **kwargs):
             data = data[:API_MAX_SIZE]
 
         return make_api_response({
-            "content": data.translate(FILTER_ASCII).decode(),
+            "content": dotdump(data, exclude=[9, 10, 13]),
             "truncated": file_obj['size'] > API_MAX_SIZE
         })
     else:
-        return make_api_response({}, "You are not allowed to view this file.", 403)
-
+        return make_api_response({}, "This file was not found in the system.", 404)
 
 @file_api.route("/download/<sha256>/", methods=["GET"])
 @api_login(check_xsrf_token=False, require_role=[ROLES.file_download])
