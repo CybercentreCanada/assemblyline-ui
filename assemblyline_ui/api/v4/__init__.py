@@ -88,7 +88,7 @@ def get_api_documentation(**kwargs):
                     api_blueprints[blueprint] = doc
 
                 try:
-                    description = "\n".join([x[4:] for x in doc_string.splitlines()])
+                    description = "\n".join([x for x in doc_string.splitlines()])
                 except Exception:
                     description = "[INCOMPLETE]\n\nTHIS API HAS NOT BEEN DOCUMENTED YET!"
 
